@@ -41,6 +41,15 @@ export interface FetchResult {
 /** SSE 事件下行的通道名，按端点路径区分。 */
 export type EventChannel = 'dsh:events-mux' | 'dsh:events-host'
 
+/**
+ * toFetchHandler 内部 `new Request(input)` 要求绝对 URL；渲染端可能传
+ * 相对路径（events-open 的常量路径）。占位 origin 仅补全语法，
+ * toFetchHandler 只消费 pathname/searchParams。
+ */
+export function toAbsoluteApiUrl(url: string): string {
+  return url.startsWith('/') ? `http://dsh-bridge.local${url}` : url
+}
+
 const EVENT_PATHS = {
   '/api/events.mux': 'dsh:events-mux',
   '/api/events.host': 'dsh:events-host',
@@ -82,7 +91,7 @@ export function registerIpcBridge(deps: BridgeDeps): void {
 
   ipcMain.handle('dsh:api-fetch', async (e, payload: FetchPayload): Promise<FetchResult> => {
     assertSender(e)
-    const res = await deps.fetch(payload.url, {
+    const res = await deps.fetch(toAbsoluteApiUrl(payload.url), {
       method: payload.method ?? 'GET',
       headers: payload.headers,
       body: payload.body,
@@ -105,7 +114,7 @@ export function registerIpcBridge(deps: BridgeDeps): void {
     // 主动开流：与 api-fetch 的 SSE 分支共享同一 pump 逻辑，
     // 避免丢弃 SSE 响应体。fetch 失败（host 未就绪）静默吞掉，
     // 渲染端可重试。
-    void deps.fetch(path)
+    void deps.fetch(toAbsoluteApiUrl(path))
       .then(res => pumpSse(res, EVENT_PATHS[path]))
       .catch(() => {})
     return true

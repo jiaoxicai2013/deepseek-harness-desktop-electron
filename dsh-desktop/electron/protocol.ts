@@ -84,7 +84,8 @@ export function registerDshProtocol(
       return new Response(html, { headers: { 'content-type': 'text/html' } })
     }
     if (path.startsWith('/plugins/') && path.endsWith('/client.js')) {
-      const id = path.split('/')[2]
+      // id 可能含 scope 斜杠（@scope/name）：按前缀/后缀截取，与上游 serveBundle 一致。
+      const id = path.slice('/plugins/'.length, -'/client.js'.length)
       const buf = loadPluginClient(id)
       return buf
         ? new Response(new Uint8Array(buf), { headers: { 'content-type': 'text/javascript' } })
