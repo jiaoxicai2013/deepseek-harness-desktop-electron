@@ -1,0 +1,17 @@
+# Desktop profile patch layer, applied after the dsh-base and dsh-web-app
+# bundle layers. Row ids and patch syntax follow
+# node_modules/@deepseek-ai/dsh-base/cordis.patch.yml and the id-targeted
+# `disabled: true` entries in @deepseek-ai/dsh-web-app/cordis.patch.yml.
+
+# Session logs live under the desktop-owned $DSH_HOME (the Electron app points
+# DSH_HOME at its app-data directory before boot).
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+
+# Telemetry stays off in the desktop build. The base bundle mounts this row
+# disabled-by-config default, but "config cannot disable a row" (base comment);
+# the launcher-owned stance is a `disabled: true` patch, matching how the
+# launchers opt processes out via DSH_TELEMETRY_DISABLED.
+- id: session-telemetry-otel
+  disabled: true
