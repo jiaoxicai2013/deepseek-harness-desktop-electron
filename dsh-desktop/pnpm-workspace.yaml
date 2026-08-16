@@ -9,3 +9,6 @@ allowBuilds:
   protobufjs: true
   '@google/genai': true
   '@deepseek-ai/dsh-subprocess-local': true
+
+patchedDependencies:
+  '@deepseek-ai/dsh-client-connection@0.1.0-rc.6': patches/@deepseek-ai__dsh-client-connection@0.1.0-rc.6.patch

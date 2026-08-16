@@ -1,0 +1,122 @@
+diff --git a/lib/client.js b/lib/client.js
+index 3e4ae0eeffdda39856240999d8baa7df4cb73597..f0465e55cc587cf9d2668ef2d3c9ea9108efdc5c 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -10138,6 +10138,108 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+ 			return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+ 		}
+ 		//#endregion
++		//#region lib/types/client/ipc-api-client.js
++		/**
++		* dsh-desktop patch: API carrier over the Electron preload bridge
++		* (window.dshBridge). Unary/respond go through the dsh:api-fetch invoke;
++		* mux/host downlinks consume the chunk-forwarded SSE streams
++		* (dsh:events-mux / dsh:events-host) with the same envelope contract as
++		* WebApiClient's WebSocket path.
++		*/
++		var IpcApiClient = class extends AbstractApiClient {
++			doFetch(input, init) {
++				return globalThis.dshBridge.fetch(String(input), {
++					method: init?.method,
++					headers: init?.headers ? Object.fromEntries(new Headers(init.headers).entries()) : void 0,
++					body: typeof init?.body === "string" ? init.body : void 0
++				}).then((r) => new Response(r.body, { status: r.status, headers: r.headers }));
++			}
++			openMux(_payload, signal, onOpen) {
++				return this.openIpcStream("dsh:events-mux", MUX_EVENTS_PATH, muxFrameSchema, signal, onOpen);
++			}
++			openHost(_payload, signal, onOpen) {
++				return this.openIpcStream("dsh:events-host", HOST_EVENTS_PATH, hostFrameSchema, signal, onOpen);
++			}
++			/**
++			* IPC downlink mirroring readWebSocket's generator contract: yields
++			* { rpcId, payload } envelopes parsed through serverRequestSchema +
++			* frameSchema, fires onOpen once the stream is established, ends on
++			* signal abort, drops malformed frames without killing the stream.
++			* Chunks from the main process are raw SSE text with arbitrary
++			* boundaries, so frames are reassembled here (\n\n framing, `data: `
++			* prefix strip, JSON parse).
++			*/
++			openIpcStream(channel, path, frameSchema, signal, onOpen) {
++				const client = this;
++				async function* stream() {
++					const inbox = [];
++					let wake;
++					const enqueue = (item) => {
++						inbox.push(item);
++						wake?.();
++						wake = void 0;
++					};
++					let buffer = "";
++					const feed = (chunk) => {
++						if (typeof chunk !== "string") return;
++						buffer += chunk;
++						let boundary;
++						while ((boundary = buffer.indexOf("\n\n")) !== -1) {
++							const raw = buffer.slice(0, boundary);
++							buffer = buffer.slice(boundary + 2);
++							const data = raw.split("\n").filter((line) => line.startsWith("data: ")).map((line) => line.slice(6)).join("");
++							if (data === "") continue;
++							let full;
++							let frame;
++							try {
++								full = serverRequestSchema.parse(JSON.parse(data));
++								frame = frameSchema.parse(full.payload);
++							} catch (error) {
++								console.error(`[client-connection] dropping malformed IPC SSE frame on ${path}:`, error);
++								continue;
++							}
++							client.onEnvelope(full);
++							enqueue({
++								kind: "frame",
++								envelope: {
++									rpcId: full.rpcId,
++									payload: frame
++								}
++							});
++						}
++					};
++					const unsubscribe = globalThis.dshBridge.onEvent(channel, feed);
++					try {
++						await globalThis.dshBridge.openEvents(path);
++					} catch (error) {
++						console.error(`[client-connection] IPC event stream open failed for ${path}:`, error);
++					}
++					onOpen?.();
++					const handleAbort = () => {
++						enqueue({ kind: "end" });
++					};
++					signal.addEventListener("abort", handleAbort, { once: true });
++					if (signal.aborted) handleAbort();
++					try {
++						while (true) {
++							while (inbox.length > 0) {
++								const item = inbox.shift();
++								if (item.kind === "end") return;
++								yield item.envelope;
++							}
++							await new Promise((resolve) => {
++								wake = resolve;
++							});
++						}
++					} finally {
++						signal.removeEventListener("abort", handleAbort);
++						unsubscribe();
++					}
++				}
++				return stream();
++			}
++		};
++		//#endregion
+ 		//#region lib/types/client/index.js
+ 		/** Required services (none — this is the wire root). */
+ 		const inject = [];
+@@ -10148,7 +10250,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+ 		function apply(ctx) {
+ 			const pageLocation = typeof location === "undefined" ? void 0 : location;
+ 			const fixtureClient = pageLocation !== void 0 && new URLSearchParams(pageLocation.search).has("fixture") ? new FixtureApiClient() : void 0;
+-			const api = fixtureClient ?? new WebApiClient();
++			const api = fixtureClient ?? (globalThis.dshBridge ? new IpcApiClient() : new WebApiClient());
+ 			const rpc = fixtureClient?.rpc ?? createWebConnectionRpc();
+ 			let started = false;
+ 			let description;
