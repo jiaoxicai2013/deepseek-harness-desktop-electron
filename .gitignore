@@ -1,0 +1,5 @@
+deepseek-harness/
+node_modules/
+dist/
+out/
+.DS_Store
