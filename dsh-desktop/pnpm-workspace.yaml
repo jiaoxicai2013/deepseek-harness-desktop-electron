@@ -1,0 +1,11 @@
+blockExoticSubdeps: false
+
+allowBuilds:
+  electron: true
+  esbuild: true
+  node-pty: true
+  koffi: true
+  electron-winstaller: true
+  protobufjs: true
+  '@google/genai': true
+  '@deepseek-ai/dsh-subprocess-local': true
