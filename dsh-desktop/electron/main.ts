@@ -71,6 +71,19 @@ interface ClientModules {
   clientPath(id: string): string | undefined
 }
 
+/**
+ * connection 服务（HostConnectionService）的桌面侧最小结构视角。
+ * 上游 d.ts 的 HostConnectionHandle 只暴露 rpc；createSharedFetchHandler
+ * 是实现类的公开方法（编译产物 lib/index.js 同名同形），此处按结构面取用。
+ * FetchHandler 契约：fetch(request: Request) → Promise<Response>。
+ */
+interface SharedFetchCapable {
+  createSharedFetchHandler?(
+    channel: '/api',
+    fallback: { fetch(request: Request): Promise<Response> },
+  ): { fetch(request: Request): Promise<Response> }
+}
+
 let host: HostHandle | undefined
 let win: BrowserWindow | undefined
 let tray: Tray | undefined
@@ -192,6 +205,7 @@ async function bootHost(): Promise<void> {
   })
   const ctx = host.ctx as unknown as {
     apiProxy?: unknown
+    connection?: unknown
     credentials?: { constructor: { name: string } }
     get?: (name: string) => unknown
   }
@@ -211,9 +225,37 @@ async function bootHost(): Promise<void> {
       + `${credentials?.constructor.name ?? 'nothing'}) — profile patch skipped?`,
     )
   }
+  // IPC 桥载体：apiProxy 直连只是 fallback——Typert Gateway 认领的端点
+  // （pluginInventory/*、dynamicCordisRunner/* 等）挂在 connection 服务的
+  // /api 拦截链上，绕过它这些端点全部 404。取共享 handler（apiProxy 作
+  // fallback）交给桥；服务/方法缺失或抛错时回退原行为（existsSync 级守卫）。
+  const apiProxyHandler = toFetchHandler(ctx.apiProxy as never)
+  let bridgeFetch: typeof fetch = apiProxyHandler.fetch
+  try {
+    const connection = (ctx.connection ?? ctx.get?.('connection')) as SharedFetchCapable | undefined
+    if (connection && typeof connection.createSharedFetchHandler === 'function') {
+      const shared = connection.createSharedFetchHandler('/api', apiProxyHandler)
+      // 上游 FetchHandler 只收 Request；桥的 fetch 契约是 (input, init)。
+      bridgeFetch = (input, init) => shared.fetch(new Request(input as RequestInfo, init))
+      log.info('ipc bridge: shared /api handler (connection interceptors + apiProxy fallback)')
+    } else {
+      log.warn('ipc bridge: connection service unavailable — apiProxy only (gateway endpoints 404)')
+    }
+  } catch (e) {
+    log.warn(`ipc bridge: shared handler setup failed (${String(e)}) — apiProxy only`)
+  }
+  // 诊断增强：非 2xx 响应记一行（apiProxy 对未知端点静默 404，无日志不可诊）。
+  const routedFetch = bridgeFetch
   bridge = registerIpcBridge({
     getContents: () => win?.webContents,
-    fetch: toFetchHandler(ctx.apiProxy as never).fetch,
+    fetch: async (input, init) => {
+      const res = await routedFetch(input, init)
+      if (!res.ok) {
+        const urlText = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+        log.warn(`bridge non-2xx: ${String(res.status)} ${urlText}`)
+      }
+      return res
+    },
   })
   log.info('ipc bridge registered')
 }

@@ -10,11 +10,14 @@
 #   - serverRequestSchema      — 服务端请求信封解析器
 #   - createWebConnectionRpc   — apply() 内的 rpc 工厂（本 patch 未改，仅作为上下文锚点）
 #   - WebApiClient / FixtureApiClient — apply() 内的选择分支（注入点）
+#   - apply() 内 handle.isLoopback — dshBridge 存在时强制视为 loopback
+#     （dsh:// origin 不是 loopback 主机名，不注入则 ui-settings 降级 memory）
 #
 # 升级 rc 时的重滚/重做步骤：
 #   1. pnpm patch @deepseek-ai/dsh-client-connection@<新版本> 进入编辑目录；
 #   2. 在新版 lib/client.js 定位对应 region（上游行号会变，按符号名搜索）；
-#   3. 移植 IpcApiClient region 与 apply() 内的 dshBridge 选择分支；
+#   3. 移植 IpcApiClient region、apply() 内的 dshBridge 选择分支与
+#      handle.isLoopback 的 dshBridge 分支；
 #   4. pnpm patch-commit <编辑目录> 生成新 patch，替换 patches/ 下旧文件并
 #      更新 package.json 的 patchedDependencies 键名；
 #   5. 全量回归：pnpm run build + vitest + E2E（桥接与 UI 事件流是重点）。
@@ -140,3 +143,10 @@ index 3e4ae0eeffdda39856240999d8baa7df4cb73597..f0465e55cc587cf9d2668ef2d3c9ea91
  			const rpc = fixtureClient?.rpc ?? createWebConnectionRpc();
  			let started = false;
  			let description;
+@@ -10165,5 +10267,5 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+ 			const handle = {
+ 				api,
+-				isLoopback: pageLocation === void 0 || isLoopbackHostname(pageLocation.hostname),
++				isLoopback: pageLocation === void 0 || !!globalThis.dshBridge || isLoopbackHostname(pageLocation.hostname),
+ 				hostDescription: {
+ 					getSnapshot: () => description,

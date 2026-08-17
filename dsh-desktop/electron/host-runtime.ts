@@ -11,7 +11,7 @@
  */
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { Logger, type Context } from '@deepseek-ai/cordis'
 import type { DataDirs } from './paths.js'
@@ -93,6 +93,49 @@ export function ensureProfilePluginLink(profileDir: string): void {
   }
 }
 
+/** dsh-app-boot 的类型视角（运行时在 startHost 内动态导入）。 */
+type AppBoot = typeof import('@deepseek-ai/dsh-app-boot')
+
+/**
+ * 镜像 CLI 的 shipped preset root 注入（apps/cli/src/profile-boot.ts 的
+ * SHIPPED_PRESET_ROOT overlay）：随包分发的预设根只有宿主自己能解析，
+ * 必须以 id 定向 overlay 追加；可写根在 dsh-agent-presets 自身，缺失时
+ * 仅丢 shipped 预设。行 id / config 键 / roots 形状与 CLI 逐字一致。
+ * @param appBoot - dsh-app-boot 动态导入产物（composeEntries 取行索引）。
+ * @param patches - 已组合的 patch 栈（就地追加 overlay）。
+ * @param onLog - 跳过原因诊断行。
+ */
+function appendShippedPresetOverlay(
+  appBoot: AppBoot,
+  patches: Parameters<AppBoot['composeEntries']>[0][number],
+  onLog: (m: string) => void,
+): void {
+  const rows = new Map<string, { config?: unknown }>()
+  for (const row of appBoot.composeEntries([patches])) {
+    if (typeof row.id === 'string') rows.set(row.id, row)
+  }
+  const existing = rows.get('agent-presets')
+  if (existing === undefined) return
+  let presetRoot: string
+  try {
+    presetRoot = join(dirname(require.resolve('@deepseek-ai/dsh/package.json')), 'config', 'agent-presets')
+  } catch (e) {
+    onLog(`shipped preset root skipped: @deepseek-ai/dsh unresolvable (${String(e)})`)
+    return
+  }
+  if (!existsSync(presetRoot)) {
+    onLog(`shipped preset root skipped: ${presetRoot} not found`)
+    return
+  }
+  patches.push({
+    id: 'agent-presets',
+    config: {
+      ...(existing.config ?? {}) as Record<string, unknown>,
+      roots: [{ path: presetRoot, trust: 'system' }],
+    },
+  })
+}
+
 /**
  * 启动 dsh 插件树。
  *
@@ -136,6 +179,8 @@ export async function startHost(dirs: DataDirs, onLog: (m: string) => void, dshL
     ...profile.patches,
     ...homePatches,
   ])
+  // shipped 预设根 overlay（镜像 CLI）：守卫内置，缺失仅 warn 不阻断启动。
+  appendShippedPresetOverlay(appBoot, patches, onLog)
 
   // fail-loud：晚到的插件 init rejection 变成带标签的致命错误。
   const holder: { current?: Context } = {}
