@@ -38,6 +38,11 @@ node scripts/build.mjs --platform darwin   # dmg（--platform win32 / linux）
 产物在 `release/`。打包面只含 `out/electron`、`out/preload`、`desktop-profile`、
 `package.json` 与依赖树（asar 关闭：host 启动期需要在安装树建符号链接）。
 
+应用图标资产位于 `build/`（`icon.icns` / `icon.ico` / `icons/*.png`），
+由 `electron-builder.yml` 按平台引用；`build/icon.png` 另以 extraResources
+随包分发（Linux 运行时窗口图标）。源图为 `build/icon-source.png`
+（1024x1024 全幅方形），更换后运行 `node scripts/gen-icons.mjs` 重新生成全套资产。
+
 ## 未签名安装器首次放行步骤
 
 本项目不附带签名/公证。首次打开会被系统拦截，按平台放行：

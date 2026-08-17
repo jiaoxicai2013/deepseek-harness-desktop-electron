@@ -11,6 +11,12 @@ npmRebuild: false
 asar: false
 directories:
   output: release
+# 应用图标资产（build/ 下 icns/ico/png 集合）只作打包输入，不进 app
+# files（files 白名单仅含 out/ 等，天然排除）。icon.png 另以
+# extraResources 随包分发，供运行时（Linux BrowserWindow icon）读取。
+extraResources:
+  - from: build/icon.png
+    to: icon.png
 # 打包面收窄：只带编译产物（electron + preload）与 profile；out/ 里的其它
 # 构建残留（如探针截图）不进安装包。构建脚本会先清空 out/。
 # 注意：平台段一旦写了自己的 files 会整体替换顶层 files，所以 mac/win
@@ -25,6 +31,7 @@ mac:
   target: [dmg]
   category: public.app-category.developer-tools
   identity: null
+  icon: build/icon.icns
   files:
     - out/electron/**
     - out/preload/**
@@ -33,6 +40,7 @@ mac:
     - node_modules/**
 win:
   target: [nsis]
+  icon: build/icon.ico
   files:
     - out/electron/**
     - out/preload/**
@@ -42,3 +50,4 @@ win:
 linux:
   target: [AppImage, deb]
   category: Development
+  icon: build/icons

@@ -163,6 +163,17 @@ function readDshRuntimeVersion(): string | undefined {
   }
 }
 
+/**
+ * Linux 窗口图标：随包分发的 extraResources icon.png（electron-builder
+ * `build/icon.png → Resources/icon.png`）。mac/win 图标由安装包自身
+ * 承载（icns/ico），不走此路径；文件缺失（如开发态）静默回退默认图标。
+ */
+function linuxWindowIcon(): Electron.NativeImage | undefined {
+  if (process.platform !== 'linux') return undefined
+  const iconPath = join(process.resourcesPath, 'icon.png')
+  return existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : undefined
+}
+
 /** provision profile + 启动插件树 + 装配 ipc 桥（ctx.apiProxy → fetch 载体）。 */
 async function bootHost(): Promise<void> {
   // 凭据插件的 OS 加密能力注入：必须在 startHost（插件树挂载）之前。
@@ -222,8 +233,10 @@ function showErrorPage(msg: string): void {
 /** 主窗口创建（首次与 activate/second-instance 重建共用）。 */
 function createWindow(): BrowserWindow {
   const state = clampWindowState(loadWindowState(), { width: 1280, height: 860 })
+  const icon = linuxWindowIcon()
   const w = new BrowserWindow({
     ...state,
+    ...(icon ? { icon } : {}),
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -276,6 +289,15 @@ if (!app.requestSingleInstanceLock()) {
   registerDshScheme()
 
   app.whenReady().then(async () => {
+    // macOS 开发态 Dock 图标：electron . 运行时 bundle icns 不生效，指向
+    // 源码树 build/icon.png；打包态由 bundle icns 自动生效，不重复设置。
+    if (process.platform === 'darwin' && !app.isPackaged) {
+      const devIconPath = join(import.meta.dirname, '../../build/icon.png')
+      if (existsSync(devIconPath)) {
+        const img = nativeImage.createFromPath(devIconPath)
+        if (!img.isEmpty()) app.dock?.setIcon(img)
+      }
+    }
     const runtimeVersion = readDshRuntimeVersion()
     app.setAboutPanelOptions({
       applicationName: 'DeepSeek Harness Desktop',
