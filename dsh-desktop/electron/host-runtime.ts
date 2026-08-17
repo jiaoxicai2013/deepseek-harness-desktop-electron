@@ -10,7 +10,7 @@
  * package.json 作为 bundle 解析锚点。
  */
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
@@ -33,17 +33,69 @@ export interface HostHandle {
   ctx: Context
 }
 
-/** 预置随应用分发的 desktop profile 到 DSH_HOME/profiles/desktop（幂等）。 */
+/**
+ * 预置随应用分发的 desktop profile 到 DSH_HOME/profiles/desktop。
+ *
+ * 每次启动全量重同步源目录（cpSync 覆写）：profile 内容归应用所有——
+ * 用户自定义层是 $DSH_HOME/cordis.patch.yml（home 层），不受影响——
+ * 升级后的新文件（如 plugins/ 下的桌面插件）与 patch 行才能落到既有
+ * 安装上。target 侧的 node_modules 不在源目录中，不会被触碰。
+ * 随后确保桌面插件在 profile 的 node_modules 里可解析（见 ensureProfilePluginLink）。
+ */
 export function provisionDesktopProfile(dirs: DataDirs, sourceProfileDir: string): void {
   const target = join(dirs.profilesDir, 'desktop')
-  if (!existsSync(join(target, 'package.json'))) {
-    mkdirSync(dirs.profilesDir, { recursive: true })
-    cpSync(sourceProfileDir, target, { recursive: true })
+  mkdirSync(dirs.profilesDir, { recursive: true })
+  cpSync(sourceProfileDir, target, { recursive: true })
+  ensureProfilePluginLink(target)
+}
+
+/** 随 profile 分发的桌面插件（目录名 → 包名）：profile 本地依赖的唯一分发通道。 */
+const PROFILE_PLUGINS: ReadonlyArray<readonly [dir: string, name: string]> = [
+  ['credentials-safe-storage', 'dsh-desktop-credentials-safe-storage'],
+]
+
+/**
+ * 在 profile 目录的 node_modules 里为每个随包分发的桌面插件建符号链接
+ * （幂等，每次启动自愈）。Loader 以 profile 目录为 baseUrl 解析插件包名，
+ * Node 的 node_modules 查找先命中这里、再上溯 healProfilesModuleFallback
+ * 维护的 $DSH_HOME/profiles/node_modules 回退目录；因此不需要在运行时跑
+ * pnpm install（离线可用，无失败分支）。链接用相对目标，DSH_HOME 迁移不破。
+ * 插件的传递依赖（cordis、dsh-credentials、schemastery 等）经上溯的回退
+ * 目录解析——那里是安装树依赖闭包的符号链接集，与 host 同一份 realpath。
+ */
+export function ensureProfilePluginLink(profileDir: string): void {
+  for (const [pluginDir, packageName] of PROFILE_PLUGINS) {
+    const pluginSource = join(profileDir, 'plugins', pluginDir)
+    if (!existsSync(join(pluginSource, 'package.json'))) continue
+    const modulesDir = join(profileDir, 'node_modules')
+    mkdirSync(modulesDir, { recursive: true })
+    const link = join(modulesDir, packageName)
+    const relativeTarget = join('..', 'plugins', pluginDir)
+    let stat: import('node:fs').Stats | undefined
+    try {
+      stat = lstatSync(link)
+    } catch {
+      stat = undefined
+    }
+    if (stat !== undefined) {
+      if (stat.isSymbolicLink()) {
+        if (readlinkSync(link) === relativeTarget) continue
+        rmSync(link)
+      } else {
+        // 实体目录/文件占位（如历史残留）：换成受管符号链接。
+        rmSync(link, { recursive: true, force: true })
+      }
+    }
+    symlinkSync(relativeTarget, link, 'junction')
   }
 }
 
 /**
  * 启动 dsh 插件树。
+ *
+ * 前置契约：桌面凭据插件经 `globalThis.__dshDesktopSafeStorage` 获取 OS
+ * 加密能力（由主进程在调用前注入 Electron safeStorage；插件本体不得
+ * import electron）。本函数不新增任何 dsh 之外的接线，注入点在调用方。
  * @param dirs - 桌面端数据目录（dshHome 作为 $DSH_HOME）。
  * @param onLog - 启动/关闭诊断行输出。
  * @returns 已 settle 的根 Context 与 dispose 句柄。

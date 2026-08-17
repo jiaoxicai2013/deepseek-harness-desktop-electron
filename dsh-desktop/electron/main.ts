@@ -13,7 +13,7 @@
  * 复刻上游 webserver tapIndex + /plugins 路由的组合行为。
  */
 
-import { app, BrowserWindow, Menu, Tray, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, Menu, Tray, nativeImage, safeStorage, shell } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createLogger } from './logger.js'
@@ -22,7 +22,17 @@ import { clampWindowState, type WindowState } from './window-state.js'
 import { provisionDesktopProfile, startHost, type HostHandle } from './host-runtime.js'
 import { registerDshProtocol, registerDshScheme } from './protocol.js'
 import { registerIpcBridge } from './bridge/ipc.js'
+import type { SafeStorageLike } from './credentials/safe-storage-provider.js'
 import { toFetchHandler } from '@deepseek-ai/dsh-host-apiproxy'
+
+declare global {
+  // eslint-disable-next-line no-var -- 跨模块全局注入接缝，var 才能挂 globalThis
+  /**
+   * 桌面凭据插件的 OS 加密能力注入点：插件是随 profile 分发的纯 Node
+   * 包，不得 import electron；主进程在 bootHost 前把 safeStorage 挂上。
+   */
+  var __dshDesktopSafeStorage: SafeStorageLike | undefined
+}
 
 /** 优雅关闭看门狗：dispose 超时后强退进程。 */
 const SHUTDOWN_TIMEOUT_MS = 5000
@@ -134,6 +144,9 @@ function profileSourceDir(): string {
 
 /** provision profile + 启动插件树 + 装配 ipc 桥（ctx.apiProxy → fetch 载体）。 */
 async function bootHost(): Promise<void> {
+  // 凭据插件的 OS 加密能力注入：必须在 startHost（插件树挂载）之前。
+  // Electron 的 safeStorage 结构与 SafeStorageLike 兼容（三个同名方法）。
+  globalThis.__dshDesktopSafeStorage = safeStorage
   // 会话持久化根目录启动即存在：session-persistence 惰性写入，目录证据
   // 不应依赖是否已建会话（重启恢复断言的基础）。
   mkdirSync(dirs.sessionsRoot, { recursive: true })

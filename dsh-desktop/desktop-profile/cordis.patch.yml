@@ -15,3 +15,18 @@
 # launchers opt processes out via DSH_TELEMETRY_DISABLED.
 - id: session-telemetry-otel
   disabled: true
+
+# Secrets never touch disk in plaintext: the base bundle's credentials row
+# (credentials-local, plaintext `$DSH_HOME/.credentials.yaml`) is disabled
+# and replaced by the desktop-owned provider storing OS-encrypted ciphertext
+# only. Patch `name` is a match guard, not an override, in the include patch
+# algorithm — so the swap is a disable + insert pair, the same shape the
+# web-app bundle uses for its `agent-presets` row. The new row takes its own
+# id (the loader rejects duplicate entry ids); the service seam still binds
+# under the single `credentials` seat either way.
+- id: credentials
+  disabled: true
+
+- insert:
+    - id: credentials-safe-storage
+      name: 'dsh-desktop-credentials-safe-storage'
