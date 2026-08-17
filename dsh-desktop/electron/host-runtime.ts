@@ -13,7 +13,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import type { Context } from '@deepseek-ai/cordis'
+import { Logger, type Context } from '@deepseek-ai/cordis'
 import type { DataDirs } from './paths.js'
 
 const require = createRequire(import.meta.url)
@@ -32,6 +32,9 @@ export interface HostHandle {
   /** 已启动的 cordis 根 Context（桥接层取 ctx.apiProxy 用）。 */
   ctx: Context
 }
+
+/** dsh 插件树日志重定向的 sink（cordis logger 消息已格式化）。 */
+export type DshLogSink = (type: 'error' | 'info' | 'warn' | 'debug', name: string, text: string) => void
 
 /**
  * 预置随应用分发的 desktop profile 到 DSH_HOME/profiles/desktop。
@@ -98,9 +101,11 @@ export function ensureProfilePluginLink(profileDir: string): void {
  * import electron）。本函数不新增任何 dsh 之外的接线，注入点在调用方。
  * @param dirs - 桌面端数据目录（dshHome 作为 $DSH_HOME）。
  * @param onLog - 启动/关闭诊断行输出。
+ * @param dshLogSink - 插件树日志重定向（cordis logger exporter 接缝）；
+ * 省略时插件树日志仅进 cordis 内置环形缓冲。
  * @returns 已 settle 的根 Context 与 dispose 句柄。
  */
-export async function startHost(dirs: DataDirs, onLog: (m: string) => void): Promise<HostHandle> {
+export async function startHost(dirs: DataDirs, onLog: (m: string) => void, dshLogSink?: DshLogSink): Promise<HostHandle> {
   process.env.DSH_HOME = dirs.dshHome
   mkdirSync(dirs.dshHome, { recursive: true })
 
@@ -147,6 +152,23 @@ export async function startHost(dirs: DataDirs, onLog: (m: string) => void): Pro
       args: [],
       exit: code => onLog(`exit requested: ${code}`),
     })
+    // dsh 插件树日志重定向：cordis logger 的 exporter 接缝（随根 fiber
+    // 级联 dispose）。levels.default=3 放行全部严重度（默认阈值 1 会
+    // 丢掉 warn/debug）；格式化用 Logger.format 无色配置，日志文件无 ANSI。
+    if (dshLogSink !== undefined) {
+      const sink = dshLogSink
+      hostCtx.logger.exporter({
+        colors: 0,
+        levels: { default: 3 },
+        export: (message) => {
+          try {
+            sink(message.type, message.name, Logger.format({ colors: 0, export: () => {} }, message))
+          } catch {
+            // 日志重定向永远不得破坏插件树运行。
+          }
+        },
+      })
+    }
   })
   holder.current = ctx
   onLog('host started')

@@ -3,8 +3,10 @@
  *
  * 启动序列：单实例锁 → `registerDshScheme()`（必须在 whenReady 前）→
  * 窗口与托盘 → `bootHost()`（provision profile + startHost + ipc 桥）→
- * `dsh://app/` 加载官方前端。任何一步失败落到内嵌错误页（含重试按钮，
- * 重试即重新请求 `dsh://app/`，manifest 按请求现算，故 host 修复后可恢复）。
+ * `dsh://app/` 加载官方前端。任何一步失败落到壳层错误页
+ * （`dsh://app/error`，与官方前端同源，preload 可用）：重试按钮重新请求
+ * `dsh://app/`（manifest 按请求现算），重启按钮经 `dsh:restart-host`
+ * 完整 shutdown + 重新 boot host 后再加载。
  *
  * boot manifest 与插件 bundle 同源：二者都取自已启动 host 的
  * `clientModules` 服务（上游 `@deepseek-ai/dsh-client-modules` 的
@@ -13,15 +15,16 @@
  * 复刻上游 webserver tapIndex + /plugins 路由的组合行为。
  */
 
-import { app, BrowserWindow, Menu, Tray, nativeImage, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, safeStorage, shell } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
 import { createLogger } from './logger.js'
 import { resolveDataDirs } from './paths.js'
 import { clampWindowState, type WindowState } from './window-state.js'
 import { provisionDesktopProfile, startHost, type HostHandle } from './host-runtime.js'
 import { registerDshProtocol, registerDshScheme } from './protocol.js'
-import { registerIpcBridge } from './bridge/ipc.js'
+import { registerIpcBridge, type IpcBridgeHandle } from './bridge/ipc.js'
 import type { SafeStorageLike } from './credentials/safe-storage-provider.js'
 import { toFetchHandler } from '@deepseek-ai/dsh-host-apiproxy'
 
@@ -45,6 +48,9 @@ if (process.env.DSH_DESKTOP_USER_DATA) {
 
 const dirs = resolveDataDirs(app.getPath('userData'))
 const log = createLogger(dirs.logsDir)
+// dsh 插件树日志独立滚动文件（cordis logger exporter 重定向，见 host-runtime）。
+const dshLog = createLogger(dirs.logsDir, 'dsh')
+const require = createRequire(import.meta.url)
 
 /** 上游 WebBootGraph 的桌面侧结构视角（wire 契约见 dsh-client-modules）。 */
 interface BootGraphEntry {
@@ -68,6 +74,11 @@ interface ClientModules {
 let host: HostHandle | undefined
 let win: BrowserWindow | undefined
 let tray: Tray | undefined
+let bridge: IpcBridgeHandle | undefined
+/** 退出流程一次性守卫：防 before-quit / restart 并发双重 dispose。 */
+let shuttingDown = false
+/** 最近一次 boot 失败信息：窗口重建时决定加载错误页还是应用页。 */
+let lastBootError: string | undefined
 
 /**
  * 取已启动 host 的 client 插件表服务。服务由 client-modules 插件在子
@@ -127,7 +138,8 @@ function loadWindowState(): WindowState | undefined {
 function saveWindowState(): void {
   if (!win || win.isDestroyed()) return
   try {
-    writeFileSync(dirs.windowStateFile, JSON.stringify(win.getBounds()))
+    // 含最大化状态：恢复时先按 bounds 建窗再 maximize，双屏迁移不破。
+    writeFileSync(dirs.windowStateFile, JSON.stringify({ ...win.getBounds(), isMaximized: win.isMaximized() }))
   } catch (e) {
     log.warn(`window state save failed: ${String(e)}`)
   }
@@ -142,6 +154,15 @@ function profileSourceDir(): string {
   return existsSync(join(packaged, 'package.json')) ? packaged : join(import.meta.dirname, '../../desktop-profile')
 }
 
+/** 已锁定 dsh 运行时版本（关于页展示用）：读安装锚点的 package.json。 */
+function readDshRuntimeVersion(): string | undefined {
+  try {
+    return (require('@deepseek-ai/dsh/package.json') as { version?: string }).version
+  } catch {
+    return undefined
+  }
+}
+
 /** provision profile + 启动插件树 + 装配 ipc 桥（ctx.apiProxy → fetch 载体）。 */
 async function bootHost(): Promise<void> {
   // 凭据插件的 OS 加密能力注入：必须在 startHost（插件树挂载）之前。
@@ -151,55 +172,141 @@ async function bootHost(): Promise<void> {
   // 不应依赖是否已建会话（重启恢复断言的基础）。
   mkdirSync(dirs.sessionsRoot, { recursive: true })
   provisionDesktopProfile(dirs, profileSourceDir())
-  host = await startHost(dirs, log.info)
-  const ctx = host.ctx as { apiProxy?: unknown }
+  host = await startHost(dirs, log.info, (type, name, text) => {
+    // dsh 插件树日志 → logs/dsh.log（同一滚动策略）。
+    const line = `[${name}] ${text}`
+    if (type === 'error') dshLog.error(line)
+    else if (type === 'warn') dshLog.warn(line)
+    else dshLog.info(line)
+  })
+  const ctx = host.ctx as unknown as {
+    apiProxy?: unknown
+    credentials?: { constructor: { name: string } }
+    get?: (name: string) => unknown
+  }
   if (!ctx.apiProxy) throw new Error('ctx.apiProxy missing — apiproxy plugin not active')
-  registerIpcBridge({
+  // 启动级凭据守卫：credentials 席位必须由桌面 safe-storage 插件持有。
+  // 上游行 id 改名会让 patch 的 disable/insert 静默跳过、退回明文
+  // provider——此处 fail loud 进错误页，绝不静默降级。
+  let credentials: { constructor: { name: string } } | undefined
+  try {
+    credentials = ctx.credentials ?? (ctx.get?.('credentials') as typeof credentials)
+  } catch {
+    credentials = undefined
+  }
+  if (credentials?.constructor.name !== 'SafeStorageCredentialProvider') {
+    throw new Error(
+      `credentials seat not owned by desktop safe-storage provider (got `
+      + `${credentials?.constructor.name ?? 'nothing'}) — profile patch skipped?`,
+    )
+  }
+  bridge = registerIpcBridge({
     getContents: () => win?.webContents,
     fetch: toFetchHandler(ctx.apiProxy as never).fetch,
   })
   log.info('ipc bridge registered')
 }
 
-/** 启动失败的兜底页：展示错误与日志路径，重试重新走 dsh://app/。 */
+/**
+ * 启动失败的兜底页：dsh:// 同源错误页（preload 可用 → 重启按钮经
+ * dshBridge.restartHost 走主进程）。消息经协议层 escapeHtml 注入，
+ * 任意错误文本不能升级为脚本。
+ */
 function showErrorPage(msg: string): void {
-  win?.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
-    `<body style="font-family:sans-serif;padding:40px"><h2>运行时错误</h2><pre>${msg}</pre>` +
-    `<button onclick="location.href='dsh://app/'">重试</button><p>日志：${log.file}</p></body>`,
-  ))
+  if (!win || win.isDestroyed()) return
+  const params = new URLSearchParams({ m: msg, log: log.file })
+  void win.loadURL(`dsh://app/error?${params.toString()}`)
+    .catch(e => log.warn(`error page load failed: ${String(e)}`))
+}
+
+/** 主窗口创建（首次与 activate/second-instance 重建共用）。 */
+function createWindow(): BrowserWindow {
+  const state = clampWindowState(loadWindowState(), { width: 1280, height: 860 })
+  const w = new BrowserWindow({
+    ...state,
+    webPreferences: {
+      preload: join(import.meta.dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  if (state.isMaximized) w.maximize()
+  win = w
+  w.on('close', saveWindowState)
+  // 窗口销毁：取消全部活动 SSE reader（A1 生命周期收口）。
+  w.webContents.on('destroyed', () => bridge?.cancelAllEventStreams())
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    // 外链协议白名单：仅 http/https/mailto 交给系统浏览器，其余静默拒绝。
+    try {
+      const proto = new URL(url).protocol
+      if (proto === 'http:' || proto === 'https:' || proto === 'mailto:') void shell.openExternal(url)
+    } catch {
+      // 非法 URL：deny 且不外发。
+    }
+    return { action: 'deny' }
+  })
+  return w
+}
+
+/** 按当前 host 状态为新窗口加载正确页面。 */
+function loadInitialPage(): void {
+  if (host) {
+    void win?.loadURL('dsh://app/').catch(e => showErrorPage(String(e)))
+  } else if (lastBootError !== undefined) {
+    showErrorPage(lastBootError)
+  }
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    win?.show()
-    win?.focus()
+    if (!win || win.isDestroyed()) {
+      createWindow()
+      loadInitialPage()
+    } else {
+      win.restore()
+      win.show()
+      win.focus()
+    }
   })
 
   // registerSchemesAsPrivileged 必须在 app.whenReady() 之前。
   registerDshScheme()
 
   app.whenReady().then(async () => {
+    const runtimeVersion = readDshRuntimeVersion()
     app.setAboutPanelOptions({
       applicationName: 'DeepSeek Harness Desktop',
       applicationVersion: app.getVersion(),
+      ...(runtimeVersion ? { copyright: `runtime: dsh ${runtimeVersion}` } : {}),
     })
     registerDshProtocol(() => buildBootManifest() as unknown as Record<string, unknown>, loadPluginClientBundle)
 
-    win = new BrowserWindow({
-      ...clampWindowState(loadWindowState(), { width: 1280, height: 860 }),
-      webPreferences: {
-        preload: join(import.meta.dirname, '../preload/index.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
-    })
-    win.on('close', saveWindowState)
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      void shell.openExternal(url)
-      return { action: 'deny' }
+    const mainWindow = createWindow()
+
+    // 一键重启运行时（错误页按钮）：完整 shutdown → 重置守卫 → 重新
+    // boot → 重载应用页；boot 失败保持错误页并回传原因给渲染端。
+    // sender 校验与桥同款：仅主窗口 webContents 可触发。
+    ipcMain.handle('dsh:restart-host', async (e) => {
+      if (!win || win.isDestroyed() || e.sender.id !== win.webContents.id) {
+        throw new Error('untrusted ipc sender')
+      }
+      bridge?.cancelAllEventStreams()
+      await shutdown()
+      host = undefined
+      shuttingDown = false
+      try {
+        await bootHost()
+        lastBootError = undefined
+        await win?.loadURL('dsh://app/')
+      } catch (err) {
+        log.error(String(err))
+        lastBootError = String(err)
+        showErrorPage(lastBootError)
+        throw err
+      }
     })
 
     tray = new Tray(nativeImage.createEmpty())
@@ -212,10 +319,12 @@ if (!app.requestSingleInstanceLock()) {
 
     try {
       await bootHost()
-      await win.loadURL('dsh://app/')
+      lastBootError = undefined
+      await mainWindow.loadURL('dsh://app/')
     } catch (e) {
       log.error(String(e))
-      showErrorPage(String(e))
+      lastBootError = String(e)
+      showErrorPage(lastBootError)
     }
     process.on('uncaughtException', (e) => {
       log.error(String(e?.stack ?? e))
@@ -224,8 +333,15 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   async function shutdown(): Promise<void> {
-    if (!host) return
-    await Promise.race([host.dispose(), new Promise((r) => setTimeout(r, SHUTDOWN_TIMEOUT_MS))])
+    // 一次性守卫：before-quit / restart / 托盘退出并发只 dispose 一次。
+    if (!host || shuttingDown) return
+    shuttingDown = true
+    const h = host
+    // 看门狗 race；dispose 的迟到 rejection 一律吞掉（防未处理 rejection）。
+    await Promise.race([
+      Promise.resolve(h.dispose()).catch(() => {}),
+      new Promise((r) => setTimeout(r, SHUTDOWN_TIMEOUT_MS)),
+    ])
   }
 
   app.on('before-quit', (e) => {
@@ -236,6 +352,12 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit()
   })
   app.on('activate', () => {
-    win?.show()
+    // macOS 语义：dock 点击时窗口已销毁则重建（而非只 show）。
+    if (!win || win.isDestroyed()) {
+      createWindow()
+      loadInitialPage()
+    } else {
+      win.show()
+    }
   })
 }

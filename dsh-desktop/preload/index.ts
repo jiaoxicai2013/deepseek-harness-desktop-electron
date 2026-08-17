@@ -1,8 +1,9 @@
 /**
  * Preload 脚本：以 contextBridge 暴露最小 IPC 桥面 `window.dshBridge`。
  *
- * 仅暴露三条能力：api invoke、开 SSE 流、订阅 SSE chunk。不暴露
- * ipcRenderer 本身，渲染端无法触达其它 ipc 通道。
+ * 暴露四条能力：api invoke、开 SSE 流、订阅 SSE chunk、重启 host
+ * 运行时（错误页一键恢复用）。不暴露 ipcRenderer 本身，渲染端
+ * 无法触达其它 ipc 通道。
  *
  * 编译注意：preload 在 Electron sandbox 下必须为 CommonJS，由
  * `tsconfig.preload.json` 以 CJS 单独编译到 `out/preload/`（主
@@ -25,6 +26,8 @@ const bridge = {
       ipcRenderer.removeListener(channel, l)
     }
   },
+  /** 重启 host 运行时（主进程 shutdown + 重新 boot + 重载页面）。 */
+  restartHost: () => ipcRenderer.invoke('dsh:restart-host'),
 }
 
 contextBridge.exposeInMainWorld('dshBridge', bridge)

@@ -30,3 +30,13 @@
 - insert:
     - id: credentials-safe-storage
       name: 'dsh-desktop-credentials-safe-storage'
+
+# NOTE (known limitation): the loopback webserver row (127.0.0.1:3080) is KEPT
+# ENABLED. Disabling it was attempted (this file, reviewed at task #24):
+# `- id: webserver / disabled: true` breaks boot — the dsh-client-connection
+# row stays pending forever waiting for the `webServer`/`webRuntime` services
+# the webserver row provides, so the UI never connects. The desktop shell does
+# not use 3080 for anything (dsh:// serves the frontend, IPC bridge carries
+# api/events), but the upstream service dependency keeps the listener bound.
+# Removing it needs an upstream change (decouple client-connection from
+# webServer/webRuntime when an alternate carrier is present).
