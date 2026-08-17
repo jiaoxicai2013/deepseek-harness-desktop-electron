@@ -14,7 +14,7 @@
  */
 
 import { app, BrowserWindow, Menu, Tray, nativeImage, shell } from 'electron'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createLogger } from './logger.js'
 import { resolveDataDirs } from './paths.js'
@@ -26,6 +26,12 @@ import { toFetchHandler } from '@deepseek-ai/dsh-host-apiproxy'
 
 /** 优雅关闭看门狗：dispose 超时后强退进程。 */
 const SHUTDOWN_TIMEOUT_MS = 5000
+
+// E2E 隔离接缝：环境变量覆盖 userData 必须在 resolveDataDirs 与单实例锁
+// 之前生效；生产路径不设该变量，行为不变。
+if (process.env.DSH_DESKTOP_USER_DATA) {
+  app.setPath('userData', process.env.DSH_DESKTOP_USER_DATA)
+}
 
 const dirs = resolveDataDirs(app.getPath('userData'))
 const log = createLogger(dirs.logsDir)
@@ -128,6 +134,9 @@ function profileSourceDir(): string {
 
 /** provision profile + 启动插件树 + 装配 ipc 桥（ctx.apiProxy → fetch 载体）。 */
 async function bootHost(): Promise<void> {
+  // 会话持久化根目录启动即存在：session-persistence 惰性写入，目录证据
+  // 不应依赖是否已建会话（重启恢复断言的基础）。
+  mkdirSync(dirs.sessionsRoot, { recursive: true })
   provisionDesktopProfile(dirs, profileSourceDir())
   host = await startHost(dirs, log.info)
   const ctx = host.ctx as { apiProxy?: unknown }
