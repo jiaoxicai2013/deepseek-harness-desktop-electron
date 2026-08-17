@@ -69,6 +69,33 @@ describe('host 启动与 apiProxy 契约', () => {
     await bad.body?.cancel()
   })
 
+  it('credentials 席位由桌面 safe-storage 插件接管（无 Electron 时降级不破启动）', async () => {
+    // patch 层（disable credentials + insert credentials-safe-storage）装配证据：
+    // 席位上的不再是上游 LocalCredentialProvider，而是随 profile 分发的桌面插件。
+    const ctx = host.ctx as unknown as {
+      credentials?: { constructor: { name: string } }
+      get?: (name: string) => unknown
+    }
+    const credentials = (ctx.credentials ?? ctx.get?.('credentials')) as {
+      constructor: { name: string }
+      resolve(ref: string): Promise<{ value: string; source: string } | undefined>
+      describe(ref: string): Promise<{ configured: boolean; source?: string; writable: boolean }>
+      set(ref: string, value: string): Promise<void>
+    }
+    expect(credentials).toBeDefined()
+    expect(credentials.constructor.name).toBe('SafeStorageCredentialProvider')
+
+    // 环境层语义与 credentials-local 一致：process 环境变量只读且优先。
+    const envInfo = await credentials.describe('DEEPSEEK_API_KEY')
+    expect(envInfo).toEqual({ configured: true, source: 'env', writable: false })
+    expect((await credentials.resolve('DEEPSEEK_API_KEY'))?.value).toBe('dummy')
+
+    // 纯 Node 无 globalThis.__dshDesktopSafeStorage 注入：写入被拒绝（fail loud，
+    // 绝不退化为明文落盘），但 host 正常启动——降级语义的装配级证据。
+    await expect(credentials.set('DSH_IT_DESKTOP_KEY', 'sk-x')).rejects.toThrow(/encryption unavailable/i)
+    expect((await credentials.describe('DSH_IT_DESKTOP_KEY')).configured).toBe(false)
+  })
+
   it('dispose() 完整 settle，无悬挂', async () => {
     await expect(host.dispose()).resolves.toBeUndefined()
   }, 30_000)
