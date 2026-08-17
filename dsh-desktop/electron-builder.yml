@@ -1,0 +1,27 @@
+appId: ai.deepseek.dsh-desktop
+productName: DeepSeek Harness Desktop
+# 上游包大量使用 peerDependencies 承载运行时依赖，electron-builder 默认的
+# 依赖收集不含 peer 会漏包（如 dsh-agent 的 dsh-scope）。故禁用 rebuild，
+# 并在 package.json 中显式声明运行时所需的插件包；files 里的
+# node_modules/** 保留收集出的依赖树。
+npmRebuild: false
+# 不用 asar：host 启动时 heal 会在 DSH_HOME/profiles/node_modules 建指向
+# 安装树的符号链接，外部 symlink 无法穿越 app.asar（内核级 ENOTDIR，
+# asarUnpack 也无效）。node_modules 以真实目录随 app 分发。
+asar: false
+directories:
+  output: release
+files:
+  - out/**
+  - desktop-profile/**
+  - package.json
+  - node_modules/**
+mac:
+  target: [dmg]
+  category: public.app-category.developer-tools
+  identity: null
+win:
+  target: [nsis]
+linux:
+  target: [AppImage, deb]
+  category: Development
