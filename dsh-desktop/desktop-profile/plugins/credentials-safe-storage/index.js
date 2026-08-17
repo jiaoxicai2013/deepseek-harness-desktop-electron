@@ -31,7 +31,7 @@
  * @module dsh-desktop-credentials-safe-storage
  */
 
-import { unlinkSync, readFileSync, writeFileSync, chmodSync, mkdirSync, existsSync } from 'node:fs'
+import { unlinkSync, readFileSync, writeFileSync, chmodSync, mkdirSync, existsSync, renameSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -92,17 +92,30 @@ export class EncryptedCredentialStore {
 export class FileBlobStore {
   constructor(file) {
     this.file = file
-    try {
-      this.data = JSON.parse(readFileSync(file, 'utf8'))
-    } catch {
+    if (existsSync(file)) {
+      try {
+        this.data = JSON.parse(readFileSync(file, 'utf8'))
+      } catch {
+        // The document exists but does not parse: NEVER reset to empty (that
+        // would silently destroy the user's credentials). Preserve the scene
+        // under `.corrupt` and fail loud — activation must surface the damage.
+        const corrupt = `${file}.corrupt`
+        renameSync(file, corrupt)
+        throw new Error(`credentials-safe-storage: store corrupted; preserved at ${corrupt}`)
+      }
+    } else {
       this.data = {}
     }
   }
 
   flush() {
     mkdirSync(dirname(this.file), { recursive: true })
-    writeFileSync(this.file, JSON.stringify(this.data))
-    chmodSync(this.file, 0o600)
+    // Atomic commit: write a temp file, then rename over the target, so a
+    // crash mid-write can never leave a half-written credentials document.
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(this.data))
+    chmodSync(tmp, 0o600)
+    renameSync(tmp, this.file)
   }
 
   get(key) {

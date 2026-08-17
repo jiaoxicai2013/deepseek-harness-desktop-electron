@@ -37,3 +37,18 @@ export function injectBootManifest(html: string, manifest: Record<string, unknow
 export function rewriteRootPaths(html: string, scheme = 'dsh://app'): string {
   return html.replace(/(src|href)="\/(?!\/)/g, `$1="${scheme}/`)
 }
+
+/**
+ * Escape untrusted text for injection into generated html (error page
+ * message, log path). Covers the html-significant set so arbitrary error
+ * strings cannot escalate into markup or script.
+ * @param text - untrusted text.
+ * @returns the html-escaped text (attribute- and content-safe).
+ */
+export function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}

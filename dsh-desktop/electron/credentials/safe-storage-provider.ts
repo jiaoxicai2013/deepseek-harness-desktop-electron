@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, chmodSync, mkdirSync, renameSync, existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Electron safeStorage 的最小结构（便于测试 mock）。 */
@@ -44,22 +44,31 @@ export class SafeStorageCredentialStore {
   }
 }
 
-/** 文件态 BlobStore：加密值以 base64 存 JSON（0600）。 */
+/** 文件态 BlobStore：加密值以 base64 存 JSON（0600，临时文件+rename 原子落盘）。 */
 export class FileBlobStore implements BlobStore {
   private data: Record<string, string> = {}
 
   constructor(private readonly file: string) {
-    try {
-      this.data = JSON.parse(readFileSync(file, 'utf8'))
-    } catch {
-      this.data = {}
+    if (existsSync(file)) {
+      try {
+        this.data = JSON.parse(readFileSync(file, 'utf8'))
+      } catch {
+        // 文件存在但解析失败：绝不重置为空（会静默丢用户凭据）。
+        // 改名 .corrupt 保留现场并 fail loud，由上层决定恢复策略。
+        const corrupt = `${file}.corrupt`
+        renameSync(file, corrupt)
+        throw new Error(`credentials store corrupted; preserved at ${corrupt}`)
+      }
     }
   }
 
   private flush(): void {
     mkdirSync(dirname(this.file), { recursive: true })
-    writeFileSync(this.file, JSON.stringify(this.data))
-    chmodSync(this.file, 0o600)
+    // 原子写：先写临时文件再 rename，中途崩溃不产生半写文件。
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(this.data))
+    chmodSync(tmp, 0o600)
+    renameSync(tmp, this.file)
   }
 
   get(k: string): Buffer | undefined {
