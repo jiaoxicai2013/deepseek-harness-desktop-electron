@@ -2,6 +2,17 @@
 
 本项目格式参考 Keep a Changelog；版本号跟随壳层自身（独立于 dsh 运行时版本）。
 
+## [Unreleased]
+
+### 修复
+
+- 打包回归：mac/win 段 files 排除规则 `!**/node-addon-landlock-run/**`
+  裁掉了 `@deepseek-ai/node-addon-landlock-run` JS 包本体，而
+  `dsh-sandbox-local` 在模块加载期无条件 import 它，导致安装版启动时
+  插件树加载失败（ERR_MODULE_NOT_FOUND）进入错误页。移除该排除项：
+  其 linux 预编译二进制在 mac/win 构建机上本就不会被 pnpm 安装，排除
+  无裁剪收益。开发模式不受影响（pnpm 安装树一直带该 JS 包）。
+
 ## [0.1.0] - 2026-08-17
 
 ### 基线

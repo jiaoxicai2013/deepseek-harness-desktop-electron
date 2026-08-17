@@ -25,15 +25,12 @@ mac:
   target: [dmg]
   category: public.app-category.developer-tools
   identity: null
-  # Linux-only 原生件（landlock 沙箱）不进 mac 包；Linux 依赖闭包里其它
-  # 包引用它，收集阶段会带上，此处按平台排除。
   files:
     - out/electron/**
     - out/preload/**
     - desktop-profile/**
     - package.json
     - node_modules/**
-    - '!**/node-addon-landlock-run/**'
 win:
   target: [nsis]
   files:
@@ -42,7 +39,6 @@ win:
     - desktop-profile/**
     - package.json
     - node_modules/**
-    - '!**/node-addon-landlock-run/**'
 linux:
   target: [AppImage, deb]
   category: Development
