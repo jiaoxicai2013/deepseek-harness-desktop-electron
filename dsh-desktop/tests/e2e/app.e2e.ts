@@ -8,8 +8,12 @@
  * 断言链：
  *   ① 首屏加载（document.title 含 DeepSeek，即官方 UI 经 dsh:// 加载）；
  *   ② window.dshBridge 已暴露；
- *   ③ 关闭后 <userData>/dsh/sessions 目录存在；
- *   ④ 二次启动仍正常加载（会话恢复的目录证据）。
+ *   ③ 首次引导：dummy key 保存后进入主界面（加密凭据文件落盘证据）；
+ *   ④ 设置页可打开；
+ *   ⑤ 错误页：转义注入 + 一键重启运行时（dsh:restart-host 全链路）；
+ *   ⑥ 关闭后 <userData>/dsh/sessions 目录存在，二次启动正常加载。
+ *
+ * 会话收发需真实 API Key，不在自动化内覆盖（见 README 手动验证清单）。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
@@ -82,6 +86,60 @@ describe('dsh-desktop E2E', () => {
   it('userData 被覆盖到临时目录（隔离证据）', async () => {
     const actual = await app.evaluate(({ app: a }) => a.getPath('userData'))
     expect(actual).toBe(userData)
+  })
+
+  it('首次引导完成：dummy key 保存后进入主界面', async () => {
+    // 内测声明（首次启动出现）：点“继续”跳过。
+    const disclaimer = page.getByRole('button', { name: '继续' })
+    if (await disclaimer.isVisible().catch(() => false)) {
+      await disclaimer.click()
+    }
+    // API Key 引导：输入框非搜索框，以复合选择器定位（上游混淆类名不稳定，
+    // 不用 class 选择器）。
+    const keyInput = page
+      .locator('input[type="password"], input[placeholder*="密钥"], input[placeholder*="API"], input[placeholder*="key" i]')
+      .first()
+    await keyInput.waitFor({ state: 'visible', timeout: 30_000 })
+    await keyInput.fill('sk-e2e-dummy-not-a-real-key')
+    await page.getByRole('button', { name: '保存并继续' }).click()
+
+    // 主界面证据：引导面板消失，会话输入框出现。
+    await page.getByRole('button', { name: '保存并继续' }).waitFor({ state: 'hidden', timeout: 30_000 })
+    await page.locator('textarea[placeholder="选择一个工作区开始"]').waitFor({ state: 'visible', timeout: 30_000 })
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain('添加一个 API Key')
+    // 凭据落盘证据：桌面 safe-storage provider 的加密存储文件存在。
+    expect(existsSync(join(userData, 'dsh', '.credentials.enc.json'))).toBe(true)
+  })
+
+  it('设置页可打开', async () => {
+    await page.getByRole('button', { name: '设置' }).click()
+    await page.getByText('通用设置').waitFor({ state: 'visible', timeout: 15_000 })
+    expect(await page.evaluate(() => document.body.innerText)).toContain('模型')
+    // 关闭设置面板，不污染后续用例状态。
+    await page.getByRole('button', { name: '关闭' }).click().catch(() => {})
+  })
+
+  it('错误页：转义注入 + 一键重启运行时（C1 全链路）', async () => {
+    // 导航到壳层错误页，消息含脚本注入载荷。
+    const payload = 'boom <script>document.title="pwned"</script>'
+    await page.evaluate((m) => {
+      location.href = `dsh://app/error?m=${encodeURIComponent(m)}`
+    }, payload)
+    await page.waitForFunction(() => document.getElementById('dsh-restart') !== null, undefined, { timeout: 15_000 })
+
+    // 转义证据：消息以原文显示在 <pre>，未被解析为节点；页面仅自身一个 script。
+    const pre = await page.evaluate(() => document.querySelector('pre')?.textContent ?? '')
+    expect(pre).toBe(payload)
+    expect(await page.evaluate(() => document.title)).not.toBe('pwned')
+    expect(await page.evaluate(() => document.querySelectorAll('script').length)).toBe(1)
+
+    // 点“重启运行时”：主进程 shutdown → 重新 boot → 重载 dsh://app/。
+    await page.click('#dsh-restart')
+    await waitForUiReady(page)
+    expect(page.url()).toMatch(/^dsh:\/\/app\//)
+    expect(await page.title()).toMatch(/DeepSeek/i)
+    // 重启后引导状态保持（key 已存）：主界面输入框在。
+    await page.locator('textarea[placeholder="选择一个工作区开始"]').waitFor({ state: 'visible', timeout: 30_000 })
   })
 
   it('关闭后 <userData>/dsh/sessions 存在，二次启动正常加载', async () => {

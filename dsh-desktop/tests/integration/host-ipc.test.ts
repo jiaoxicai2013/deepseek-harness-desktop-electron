@@ -25,12 +25,15 @@ process.env.DEEPSEEK_API_KEY = 'dummy'
 
 let userData = ''
 let host: HostHandle
+const dshLogLines: string[] = []
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'dsh-desktop-it-'))
   const dirs = resolveDataDirs(userData)
   provisionDesktopProfile(dirs, join(projectRoot, 'desktop-profile'))
-  host = await startHost(dirs, () => {})
+  host = await startHost(dirs, () => {}, (type, name, text) => {
+    dshLogLines.push(`${type} ${name}: ${text}`)
+  })
 }, 120_000)
 
 afterAll(() => {
@@ -67,6 +70,17 @@ describe('host 启动与 apiProxy 契约', () => {
     const bad = await fetch('http://dsh.internal/api/session.export')
     expect(bad.status).toBe(400)
     await bad.body?.cancel()
+  })
+
+  it('dsh 插件树日志重定向接缝有效（exporter 挂接 + 消息送达 sink）', () => {
+    // host-runtime 在 boot prepare 阶段注册的自定义 exporter：内置缓冲 + 重定向。
+    const svc = host.ctx.logger as unknown as { exporters: Map<unknown, unknown> }
+    expect(svc.exporters.size).toBeGreaterThanOrEqual(2)
+    // 接缝活性：经根 ctx 实测发射，消息到达 sink（插件树安静路径平时可能零消息）。
+    const before = dshLogLines.length
+    host.ctx.logger.warn('it-log-seam-probe')
+    expect(dshLogLines.length).toBe(before + 1)
+    expect(dshLogLines.at(-1)).toContain('it-log-seam-probe')
   })
 
   it('credentials 席位由桌面 safe-storage 插件接管（无 Electron 时降级不破启动）', async () => {

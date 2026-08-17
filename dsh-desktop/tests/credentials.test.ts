@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { SafeStorageCredentialStore } from '../electron/credentials/safe-storage-provider.js'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { FileBlobStore, SafeStorageCredentialStore } from '../electron/credentials/safe-storage-provider.js'
 
 const fakeSafeStorage = {
   isEncryptionAvailable: () => true,
@@ -21,5 +24,33 @@ describe('SafeStorageCredentialStore', () => {
     const no = { ...fakeSafeStorage, isEncryptionAvailable: () => false }
     const store = new SafeStorageCredentialStore(no as never, new Map())
     expect(() => store.set('K', 'v')).toThrow(/encryption unavailable/i)
+  })
+})
+
+describe('FileBlobStore（主进程文件后端）', () => {
+  it('原子写：临时文件 + rename，无残留', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-ts-blob-'))
+    try {
+      const file = join(dir, '.credentials.enc.json')
+      const blobs = new FileBlobStore(file)
+      blobs.set('K', Buffer.from('v'))
+      expect(existsSync(`${file}.tmp`)).toBe(false)
+      expect(new FileBlobStore(file).get('K')?.toString()).toBe('v')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('损坏文件：改名 .corrupt 保留现场并抛错，不重置为空', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-ts-corrupt-'))
+    try {
+      const file = join(dir, '.credentials.enc.json')
+      writeFileSync(file, 'garbage')
+      expect(() => new FileBlobStore(file)).toThrow(/corrupted/)
+      expect(existsSync(file)).toBe(false)
+      expect(existsSync(`${file}.corrupt`)).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

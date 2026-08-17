@@ -5,7 +5,7 @@
  * Provider 的装配级行为由集成测试（tests/integration）覆盖。
  */
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -53,6 +53,33 @@ describe('FileBlobStore（插件文件后端）', () => {
       expect(new FileBlobStore(file).get('REF')?.toString()).toBe('ct')
       new FileBlobStore(file).delete('REF')
       expect(new FileBlobStore(file).get('REF')).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('原子写：落盘后无临时文件残留', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-plugin-atomic-'))
+    try {
+      const file = join(dir, '.credentials.enc.json')
+      const blobs = new FileBlobStore(file)
+      blobs.set('A', Buffer.from('1'))
+      blobs.set('B', Buffer.from('2'))
+      expect(existsSync(`${file}.tmp`)).toBe(false)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ A: '1', B: '2' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('损坏文件：保留 .corrupt 现场并 fail loud（绝不重置为空）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-plugin-corrupt-'))
+    try {
+      const file = join(dir, '.credentials.enc.json')
+      writeFileSync(file, '{not-json')
+      expect(() => new FileBlobStore(file)).toThrow(/corrupted/)
+      expect(existsSync(file)).toBe(false)
+      expect(readFileSync(`${file}.corrupt`, 'utf8')).toBe('{not-json')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

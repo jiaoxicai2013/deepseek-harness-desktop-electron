@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { injectBootManifest, rewriteRootPaths } from '../electron/protocol-helpers.js'
+import { escapeHtml, injectBootManifest, rewriteRootPaths } from '../electron/protocol-helpers.js'
 
 describe('protocol helpers', () => {
   it('injects manifest as first child of <head>', () => {
@@ -11,5 +11,9 @@ describe('protocol helpers', () => {
   it('rewrites absolute asset paths to dsh:// scheme', () => {
     expect(rewriteRootPaths('<script src="/assets/a.js"></script>'))
       .toContain('src="dsh://app/assets/a.js"')
+  })
+  it('escapeHtml 全量转义 html 特殊字符（错误页注入防护）', () => {
+    expect(escapeHtml('<img src=x onerror=alert(1)> & "q"'))
+      .toBe('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;')
   })
 })
