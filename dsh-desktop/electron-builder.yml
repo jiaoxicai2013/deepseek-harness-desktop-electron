@@ -11,8 +11,13 @@ npmRebuild: false
 asar: false
 directories:
   output: release
+# 打包面收窄：只带编译产物（electron + preload）与 profile；out/ 里的其它
+# 构建残留（如探针截图）不进安装包。构建脚本会先清空 out/。
+# 注意：平台段一旦写了自己的 files 会整体替换顶层 files，所以 mac/win
+# 段必须重复 include 集合（再加各自的排除项）。
 files:
-  - out/**
+  - out/electron/**
+  - out/preload/**
   - desktop-profile/**
   - package.json
   - node_modules/**
@@ -20,8 +25,24 @@ mac:
   target: [dmg]
   category: public.app-category.developer-tools
   identity: null
+  # Linux-only 原生件（landlock 沙箱）不进 mac 包；Linux 依赖闭包里其它
+  # 包引用它，收集阶段会带上，此处按平台排除。
+  files:
+    - out/electron/**
+    - out/preload/**
+    - desktop-profile/**
+    - package.json
+    - node_modules/**
+    - '!**/node-addon-landlock-run/**'
 win:
   target: [nsis]
+  files:
+    - out/electron/**
+    - out/preload/**
+    - desktop-profile/**
+    - package.json
+    - node_modules/**
+    - '!**/node-addon-landlock-run/**'
 linux:
   target: [AppImage, deb]
   category: Development

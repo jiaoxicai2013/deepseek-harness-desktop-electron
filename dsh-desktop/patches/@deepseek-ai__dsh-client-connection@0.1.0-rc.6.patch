@@ -1,3 +1,23 @@
+# dsh-desktop patch: IpcApiClient — API carrier over the Electron preload bridge.
+#
+# 耦合的上游内部符号清单（均为 @deepseek-ai/dsh-client-connection 的未公开
+# 内部实现，升级 rc 时必须逐一核对）：
+#   - AbstractApiClient        — IpcApiClient 的基类（doFetch/openMux/openHost 契约）
+#   - MUX_EVENTS_PATH          — mux SSE 端点路径常量
+#   - HOST_EVENTS_PATH         — host SSE 端点路径常量
+#   - muxFrameSchema           — mux 帧 schemastery 解析器
+#   - hostFrameSchema          — host 帧 schemastery 解析器
+#   - serverRequestSchema      — 服务端请求信封解析器
+#   - createWebConnectionRpc   — apply() 内的 rpc 工厂（本 patch 未改，仅作为上下文锚点）
+#   - WebApiClient / FixtureApiClient — apply() 内的选择分支（注入点）
+#
+# 升级 rc 时的重滚/重做步骤：
+#   1. pnpm patch @deepseek-ai/dsh-client-connection@<新版本> 进入编辑目录；
+#   2. 在新版 lib/client.js 定位对应 region（上游行号会变，按符号名搜索）；
+#   3. 移植 IpcApiClient region 与 apply() 内的 dshBridge 选择分支；
+#   4. pnpm patch-commit <编辑目录> 生成新 patch，替换 patches/ 下旧文件并
+#      更新 package.json 的 patchedDependencies 键名；
+#   5. 全量回归：pnpm run build + vitest + E2E（桥接与 UI 事件流是重点）。
 diff --git a/lib/client.js b/lib/client.js
 index 3e4ae0eeffdda39856240999d8baa7df4cb73597..f0465e55cc587cf9d2668ef2d3c9ea9108efdc5c 100644
 --- a/lib/client.js
