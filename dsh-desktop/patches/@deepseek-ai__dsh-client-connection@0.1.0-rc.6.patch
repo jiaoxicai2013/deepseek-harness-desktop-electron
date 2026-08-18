@@ -1,4 +1,5 @@
-# dsh-desktop patch: IpcApiClient — API carrier over the Electron preload bridge.
+# dsh-desktop patch: IpcApiClient / IpcConnectionRpc — API 与通用 RPC 双通道
+# 改走 Electron preload 桥（window.dshBridge）。
 #
 # 耦合的上游内部符号清单（均为 @deepseek-ai/dsh-client-connection 的未公开
 # 内部实现，升级 rc 时必须逐一核对）：
@@ -8,7 +9,11 @@
 #   - muxFrameSchema           — mux 帧 schemastery 解析器
 #   - hostFrameSchema          — host 帧 schemastery 解析器
 #   - serverRequestSchema      — 服务端请求信封解析器
-#   - createWebConnectionRpc   — apply() 内的 rpc 工厂（本 patch 未改，仅作为上下文锚点）
+#   - createWebConnectionRpc   — 通用 RPC 通道的浏览器 caller 工厂；
+#     Typert Gateway 认领的端点（pluginInventory/*、dynamicCordisRunner/* 等）
+#     经 handle.rpc 走此通道而非 api carrier——不改则绕过 dshBridge 直打
+#     dsh:// 协议层 404（本 patch 追加 createIpcConnectionRpc 并在 apply()
+#     按 dshBridge 存在与否选择；信封契约与 web caller 逐字一致）
 #   - WebApiClient / FixtureApiClient — apply() 内的选择分支（注入点）
 #   - apply() 内 handle.isLoopback — dshBridge 存在时强制视为 loopback
 #     （dsh:// origin 不是 loopback 主机名，不注入则 ui-settings 降级 memory）
@@ -16,16 +21,16 @@
 # 升级 rc 时的重滚/重做步骤：
 #   1. pnpm patch @deepseek-ai/dsh-client-connection@<新版本> 进入编辑目录；
 #   2. 在新版 lib/client.js 定位对应 region（上游行号会变，按符号名搜索）；
-#   3. 移植 IpcApiClient region、apply() 内的 dshBridge 选择分支与
-#      handle.isLoopback 的 dshBridge 分支；
+#   3. 移植 IpcApiClient region、createIpcConnectionRpc region、apply() 内的
+#      dshBridge api/rpc 选择分支与 handle.isLoopback 的 dshBridge 分支；
 #   4. pnpm patch-commit <编辑目录> 生成新 patch，替换 patches/ 下旧文件并
 #      更新 package.json 的 patchedDependencies 键名；
 #   5. 全量回归：pnpm run build + vitest + E2E（桥接与 UI 事件流是重点）。
 diff --git a/lib/client.js b/lib/client.js
-index 3e4ae0eeffdda39856240999d8baa7df4cb73597..f0465e55cc587cf9d2668ef2d3c9ea9108efdc5c 100644
+index 3e4ae0eeffdda39856240999d8baa7df4cb73597..2979dec809f7314207e402c401829f5b7bc2cc49 100644
 --- a/lib/client.js
 +++ b/lib/client.js
-@@ -10138,6 +10138,108 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+@@ -10138,6 +10138,139 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
  			return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
  		}
  		//#endregion
@@ -130,23 +135,58 @@ index 3e4ae0eeffdda39856240999d8baa7df4cb73597..f0465e55cc587cf9d2668ef2d3c9ea91
 +				return stream();
 +			}
 +		};
++		/**
++		* dsh-desktop patch: generic Connection RPC caller over the Electron
++		* preload bridge — mirror of createWebConnectionRpc with the transport
++		* swapped (dsh:api-fetch invoke instead of globalThis.fetch). Typert
++		* Gateway endpoints (pluginInventory/*, dynamicCordisRunner/*) travel
++		* this channel; the web variant resolves against location.origin, which
++		* on dsh:// hits the protocol handler and 404s. Envelope contract
++		* (client-request shape, rpcId echo, serverResponseSchema parse) is
++		* verbatim identical to the web caller.
++		*/
++		function createIpcConnectionRpc() {
++			return { async call(channel, endpoint, payload, signal) {
++				assertTarget(channel, endpoint);
++				const rpcId = RpcId(randomUuid());
++				const message = {
++					type: "client-request",
++					rpcId,
++					method: endpoint,
++					payload
++				};
++				const r = await globalThis.dshBridge.fetch(`${channel}/${endpoint}`, {
++					method: "POST",
++					headers: { "content-type": "application/json" },
++					body: JSON.stringify(message)
++				});
++				if (r.status < 200 || r.status >= 300) throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${r.status}`);
++				const full = serverResponseSchema.parse(JSON.parse(r.body));
++				if (full.rpcId !== rpcId) throw new Error(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`);
++				return full.result;
++			} };
++		}
 +		//#endregion
  		//#region lib/types/client/index.js
  		/** Required services (none — this is the wire root). */
  		const inject = [];
-@@ -10148,7 +10250,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+@@ -10148,8 +10281,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
  		function apply(ctx) {
  			const pageLocation = typeof location === "undefined" ? void 0 : location;
  			const fixtureClient = pageLocation !== void 0 && new URLSearchParams(pageLocation.search).has("fixture") ? new FixtureApiClient() : void 0;
 -			const api = fixtureClient ?? new WebApiClient();
+-			const rpc = fixtureClient?.rpc ?? createWebConnectionRpc();
 +			const api = fixtureClient ?? (globalThis.dshBridge ? new IpcApiClient() : new WebApiClient());
- 			const rpc = fixtureClient?.rpc ?? createWebConnectionRpc();
++			const rpc = fixtureClient?.rpc ?? (globalThis.dshBridge ? createIpcConnectionRpc() : createWebConnectionRpc());
  			let started = false;
  			let description;
-@@ -10165,5 +10267,5 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+ 			const descriptionListeners = /* @__PURE__ */ new Set();
+@@ -10164,7 +10297,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
+ 			};
  			const handle = {
  				api,
 -				isLoopback: pageLocation === void 0 || isLoopbackHostname(pageLocation.hostname),
 +				isLoopback: pageLocation === void 0 || !!globalThis.dshBridge || isLoopbackHostname(pageLocation.hostname),
  				hostDescription: {
  					getSnapshot: () => description,
+ 					subscribe: (listener) => {
